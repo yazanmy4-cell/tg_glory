@@ -1,46 +1,37 @@
-import asyncio, json, os, time, socket
-from datetime import datetime
+import asyncio
+import os
+import socket
+import time
 from collections import defaultdict
+from datetime import datetime
 
-from packets import (
-    AES_KEY, AES_IV, CYCLE_ACTIVE_SECONDS, CYCLE_RECONNECT_WAIT,
-    create_team, join_match, start_match, get_team, invite_player,
-    accept_invite, ready_for_game, team_fresh, start_match_team,
-    br_start_packet_bytes,
-    TEAM_PEER_WAIT, TEAM_CREATE_WAIT, TEAM_INVITE_WAIT, TEAM_READY_DELAY,
-    MAX_MATCH_DURATION, MATCH_IDLE_TIMEOUT,
-)
+import app as _app
 from login import (
-    login_guest, cache_get, cache_set, cache_invalidate, get_device,
-    build_tcp_startup, keepalive, canonical_region, resolve_host,
-    normalize_server_url, decode_protobuf_dict,
+    cache_get, cache_set, cache_invalidate, decode_protobuf_dict,
+    login_guest, resolve_host, build_tcp_startup, keepalive,
 )
-from udp import run_match, build_startup_packets
-from storage import (
-    load_devices, save_devices, load_glory, save_glory,
-    load_token_cache, save_token_cache,
+from packets import (
+    AES_IV, AES_KEY, CYCLE_ACTIVE_SECONDS, CYCLE_RECONNECT_WAIT,
+    MATCH_IDLE_TIMEOUT, MAX_MATCH_DURATION, TEAM_CREATE_WAIT,
+    TEAM_PEER_WAIT, TEAM_READY_DELAY, accept_invite, create_team,
+    invite_player, ready_for_game, start_match_team,
 )
+from storage import load_glory, save_glory
+from udp import build_startup_packets, run_match
 
 MAX_CONCURRENT_MATCHES = 4
-_HTTP_REL_OVERRIDE = {}
-_HTTP_REL_DEFAULT = "OB56"
-
-def _http_rel_candidates(pref, host):
-    out = [pref]
-    if pref != _HTTP_REL_OVERRIDE.get(host):
-        out.append(_HTTP_REL_OVERRIDE.get(host, "OB56"))
-    for r in ("OB56", "OB55", "OB54", "OB53"):
-        if r not in out:
-            out.append(r)
-    return out
 
 _bot_state = None
 _glory_lock = asyncio.Lock()
-_group_expected_bots = {}
-_group_cycle_tasks = {}
-_live_matches = defaultdict(int)
-_all_match_count = 0
 _glory_memo = None
+_group_expected_bots = {}
+_live_matches = defaultdict(int)
+
+
+def set_bot_state(bs):
+    global _bot_state
+    _bot_state = bs
+
 
 def _load_glory():
     global _glory_memo
@@ -50,10 +41,12 @@ def _load_glory():
     _glory_memo = int(d.get("glory", 0))
     return _glory_memo
 
+
 def _save_glory(n):
     global _glory_memo
     _glory_memo = int(n)
     save_glory({"glory": int(n), "updated_at": datetime.now().isoformat()})
+
 
 async def add_glory(n=1):
     async with _glory_lock:
@@ -64,43 +57,48 @@ async def add_glory(n=1):
             _bot_state.log(f"[GLORY] Updated: {cur} -> {new} (+{n})", "success")
         return new
 
-def set_bot_state(bs):
-    global _bot_state
-    _bot_state = bs
 
 def cache_get_(uid):
     return cache_get(uid)
 
+
 def cache_set_(uid, data):
     cache_set(uid, data)
+
 
 def cache_inv_(uid):
     cache_invalidate(uid)
 
+
 def set_group_expected_bots(gid, count):
     _group_expected_bots[str(gid)] = int(count)
+
 
 def get_group_expected_bots(gid):
     return _group_expected_bots.get(str(gid), 4)
 
+
 async def _inc_match(uid):
-    global _all_match_count
     _live_matches[str(uid)] += 1
-    _all_match_count += 1
     return _live_matches[str(uid)]
+
 
 async def _dec_match(uid):
     _live_matches[str(uid)] = max(0, _live_matches[str(uid)] - 1)
     return _live_matches[str(uid)]
 
+
 async def _get_match_count(uid):
     return _live_matches.get(str(uid), 0)
+
 
 async def _get_total_match_count():
     return sum(_live_matches.values())
 
+
 async def refresh_account_profile(uid):
     cache_invalidate(uid)
+
 
 async def account_loop_guest(uid, password, region_override=None, clan_override=None, group_id="default"):
     uid_str = str(uid)
@@ -129,8 +127,8 @@ async def account_loop_guest(uid, password, region_override=None, clan_override=
             _bot_state.log(f"Loop error for {uid_str}: {e}", "error")
             await asyncio.sleep(1.5)
 
+
 async def _run_account_worker(account_data, auth_uid, region_override=None, clan_override=None, group_id="default"):
-    import app as _app
     _team_states = _app._team_states
     play_matches = _app.play_matches
 
@@ -161,6 +159,7 @@ async def _run_account_worker(account_data, auth_uid, region_override=None, clan
             "status": "LOBBY",
         }
     ts = _team_states[group_id]
+
     key = account_data.get("aes_ak", AES_KEY)
     iv = account_data.get("iv_i", AES_IV)
     if not isinstance(key, (bytes, bytearray)):
@@ -171,6 +170,7 @@ async def _run_account_worker(account_data, auth_uid, region_override=None, clan
     writer = None
     ka_task = None
     coord_task = None
+
     try:
         addrs = str(account_data.get("functional_addrs") or "202.81.106.94:39699").strip()
         if ":" in addrs:
@@ -178,6 +178,7 @@ async def _run_account_worker(account_data, auth_uid, region_override=None, clan
             port = int(port_s)
         else:
             host, port = addrs, 39699
+
         rip = await resolve_host(host)
         reader, writer = await asyncio.wait_for(
             asyncio.open_connection(rip, port, family=socket.AF_INET), timeout=8.0
@@ -201,6 +202,7 @@ async def _run_account_worker(account_data, auth_uid, region_override=None, clan
         )
         writer.write(bytes.fromhex(tcp_online))
         await writer.drain()
+
         ka = keepalive(region)
         if ka:
             writer.write(ka)
@@ -228,7 +230,9 @@ async def _run_account_worker(account_data, auth_uid, region_override=None, clan
             if ts["leader_uid"] is None or uid_str < str(ts["leader_uid"]):
                 ts["leader_uid"] = uid_str
 
-        coord_task = asyncio.create_task(_team_coordinator(writer, ts, uid_str, account_id, key, iv, region, group_id))
+        coord_task = asyncio.create_task(
+            _team_coordinator(writer, ts, uid_str, account_id, key, iv, region, group_id)
+        )
 
         recv_buf = bytearray()
 
@@ -303,6 +307,7 @@ async def _run_account_worker(account_data, auth_uid, region_override=None, clan
                     token = r5.get("4", {}).get("data")
                     match_code = dec.get("42", {}).get("data") or r5.get("42", {}).get("data") or "30142"
                     block_val = r5.get("1", {}).get("data") or 0
+
                     if server_ip_port and udp_key and token:
                         thunder, sharma = await build_startup_packets(
                             token=token,
@@ -358,6 +363,7 @@ async def _run_account_worker(account_data, auth_uid, region_override=None, clan
         async with ts["lock"]:
             ts["peers"].pop(uid_str, None)
 
+
 async def _track_match(task, uid, account_data):
     try:
         await task
@@ -366,6 +372,7 @@ async def _track_match(task, uid, account_data):
         rem = await _get_match_count(uid)
         if _bot_state:
             _bot_state.update_status(uid, "IN_MATCH" if rem > 0 else "ONLINE", rem)
+
 
 async def _team_coordinator(writer, ts, uid_str, account_id, key, iv, region, group_id):
     try:
@@ -394,8 +401,11 @@ async def _team_coordinator(writer, ts, uid_str, account_id, key, iv, region, gr
             await writer.drain()
         await asyncio.sleep(TEAM_CREATE_WAIT)
 
-        targets = [int(p["account_id"]) for u, p in peers_copy.items()
-                   if u != uid_str and str(p.get("account_id")).isdigit()]
+        targets = [
+            int(p["account_id"])
+            for u, p in peers_copy.items()
+            if u != uid_str and str(p.get("account_id")).isdigit()
+        ]
         for t in targets:
             try:
                 inv = invite_player(t, key, iv, region)
@@ -430,22 +440,27 @@ async def _team_coordinator(writer, ts, uid_str, account_id, key, iv, region, gr
     except Exception as e:
         _bot_state.log(f"Coordinator error: {e}", "error")
 
+
 async def cycle_manager(group_id, accounts_snapshot):
     cycle_start = time.time()
     while True:
         elapsed = time.time() - cycle_start
         if elapsed >= CYCLE_ACTIVE_SECONDS:
             _bot_state.log(f"[CYCLE {group_id}] 9 minutes elapsed — reconnecting all bots...", "info")
+
             for acc in accounts_snapshot:
                 uid_s = str(acc.get("uid", ""))
                 t = _bot_state.account_workers.get(uid_s)
                 if t and not t.done():
                     t.cancel()
+
             _bot_state.log(f"[CYCLE {group_id}] Waiting for active matches...", "info")
             while await _get_total_match_count() > 0:
                 await asyncio.sleep(1.0)
+
             _bot_state.log(f"[CYCLE {group_id}] Reconnecting in {CYCLE_RECONNECT_WAIT}s...", "info")
             await asyncio.sleep(CYCLE_RECONNECT_WAIT)
+
             for acc in accounts_snapshot:
                 uid_s = str(acc.get("uid", ""))
                 pwd = str(acc.get("password", ""))
@@ -459,6 +474,7 @@ async def cycle_manager(group_id, accounts_snapshot):
                     ))
                     _bot_state.account_workers[uid_s] = task
                     _bot_state.log(f"[CYCLE {group_id}] Reconnected {uid_s}", "success")
+
             cycle_start = time.time()
             _bot_state.log(f"[CYCLE {group_id}] New 9-minute cycle started!", "success")
         await asyncio.sleep(1.0)
