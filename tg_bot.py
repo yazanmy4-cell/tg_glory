@@ -612,12 +612,18 @@ async def cb_router(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 def run_bot():
     application = Application.builder().token(BOT_TOKEN).build()
 
-    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
-    application.add_handler(MessageHandler(filters.COMMAND, lambda u, c: c.bot.send_message(u.message.chat_id, "Use /start")))
-    application.add_handler(CallbackQueryHandler(cb_router))
-
     from telegram.ext import CommandHandler
+
+    # 1) /start d'abord (sinon le handler générique le capture)
     application.add_handler(CommandHandler("start", start_cmd))
+
+    # 2) Puis les messages texte
+    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
+
+    # 3) Les autres commandes (/help, etc.) : réponse générique
+    application.add_handler(MessageHandler(filters.COMMAND, lambda u, c: c.bot.send_message(u.message.chat_id, "Use /start")))
+
+    application.add_handler(CallbackQueryHandler(cb_router))
 
     print("[Yazan Bot] Starting Telegram bot...")
     application.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
